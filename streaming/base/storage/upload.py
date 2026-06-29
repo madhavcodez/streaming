@@ -48,6 +48,23 @@ UPLOADERS = {
 }
 
 
+def _is_windows_drive_letter_scheme(scheme: str) -> bool:
+    r"""Whether a parsed URL scheme is actually a Windows drive letter.
+
+    On Windows, ``urllib.parse.urlparse`` reads the drive letter of an absolute path such as
+    ``C:/data`` or ``C:\data`` as the URL scheme (for example ``'c'``). Every supported cloud
+    provider prefix is at least two characters long, so a single ASCII letter scheme denotes a
+    local Windows path rather than a cloud provider.
+
+    Args:
+        scheme (str): The scheme returned by ``urllib.parse.urlparse``.
+
+    Returns:
+        bool: Whether ``scheme`` is a Windows drive letter and the path is therefore local.
+    """
+    return len(scheme) == 1 and scheme.isalpha()
+
+
 class GCSAuthentication(Enum):
     HMAC = 1
     SERVICE_ACCOUNT = 2
@@ -88,7 +105,10 @@ class CloudUploader:
         cls._validate(cls, out)
         obj = urllib.parse.urlparse(out) if isinstance(out, str) else urllib.parse.urlparse(out[1])
         provider_prefix = obj.scheme
-        if obj.scheme == 'dbfs':
+        if _is_windows_drive_letter_scheme(obj.scheme):
+            # A Windows drive letter (e.g. C:\data) is a local path, not a cloud scheme.
+            provider_prefix = ''
+        elif obj.scheme == 'dbfs':
             path = pathlib.Path(out) if isinstance(out, str) else pathlib.Path(out[1])
             prefix = os.path.join(path.parts[0], path.parts[1])
             if prefix == 'dbfs:/Volumes':
@@ -121,7 +141,7 @@ class CloudUploader:
                                  f'local/remote directory or a list of two strings with ' +
                                  f'[local, remote].')
             obj = urllib.parse.urlparse(out[1])
-        if obj.scheme not in UPLOADERS:
+        if obj.scheme not in UPLOADERS and not _is_windows_drive_letter_scheme(obj.scheme):
             raise ValueError(f'Invalid Cloud provider prefix: {obj.scheme}.')
 
     def __init__(self,
@@ -158,8 +178,9 @@ class CloudUploader:
         self.retry = retry
 
         if isinstance(out, str):
+            scheme = urllib.parse.urlparse(out).scheme
             # It is a remote directory
-            if urllib.parse.urlparse(out).scheme != '':
+            if scheme != '' and not _is_windows_drive_letter_scheme(scheme):
                 self.local = mkdtemp()
                 self.remote = out
             # It is a local directory

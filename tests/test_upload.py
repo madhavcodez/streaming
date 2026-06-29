@@ -14,7 +14,8 @@ import pytest
 from streaming.base.storage.upload import (AlipanUploader, AzureDataLakeUploader, AzureUploader,
                                            CloudUploader, DatabricksUnityCatalogUploader,
                                            DBFSUploader, GCSAuthentication, GCSUploader,
-                                           HFUploader, LocalUploader, S3Uploader)
+                                           HFUploader, LocalUploader, S3Uploader,
+                                           _is_windows_drive_letter_scheme)
 from tests.conftest import MY_BUCKET, R2_URL
 
 MY_PREFIX = 'train'
@@ -120,6 +121,41 @@ class TestCloudUploader:
         cu = CloudUploader.get(mock_remote_dir, exist_ok=True, keep_local=True)
         cu.list_objects()
         mocked_requests.assert_called_once()
+
+    @pytest.mark.parametrize('scheme', ['c', 'd', 'z'])
+    def test_windows_drive_letter_scheme_detected(self, scheme: str):
+        assert _is_windows_drive_letter_scheme(scheme)
+
+    @pytest.mark.parametrize('scheme', ['', 's3', 'gs', 'oci', 'azure', 'dbfs', 'hf', 'alipan'])
+    def test_cloud_and_local_schemes_not_detected_as_drive(self, scheme: str):
+        assert not _is_windows_drive_letter_scheme(scheme)
+
+    @pytest.mark.parametrize('out', ['D:/test', 'D:\\test', 'C:/data', 'c:\\data'])
+    def test_windows_drive_letter_path_routes_to_local(self, out: str):
+        # urlparse reads the drive letter as a one-character scheme. The path must validate as
+        # local (no `Invalid Cloud provider prefix` error) and instantiate a LocalUploader.
+        with patch('streaming.base.storage.upload.os.makedirs'), \
+             patch('streaming.base.storage.upload.os.path.exists', return_value=False):
+            cu = CloudUploader.get(out=out)
+        assert isinstance(cu, LocalUploader)
+        assert cu.local == out
+        assert cu.remote is None
+
+    def test_windows_drive_letter_tuple_routes_to_local(self):
+        out = ('C:/local', 'D:/remote')
+        with patch('streaming.base.storage.upload.os.makedirs'), \
+             patch('streaming.base.storage.upload.os.path.exists', return_value=False):
+            cu = CloudUploader.get(out=out)
+        assert isinstance(cu, LocalUploader)
+        assert cu.local == 'C:/local'
+        assert cu.remote == 'D:/remote'
+
+    @pytest.mark.parametrize('out', ['gcs://bucket/dir', 'unknown://bucket/dir'])
+    def test_invalid_multichar_scheme_still_raises(self, out: str):
+        # Backward compatibility: a genuine multi-character but unsupported scheme is still
+        # rejected, i.e. the drive-letter heuristic does not swallow real invalid prefixes.
+        with pytest.raises(ValueError, match=f'Invalid Cloud provider prefix.*'):
+            _ = CloudUploader.get(out=out)
 
 
 class TestS3Uploader:
